@@ -333,9 +333,23 @@ kubectl -n gross-view get pod -l app.kubernetes.io/name=gross-view-api \
 ⚠️ `kubectl apply -k .` ролл-аут **не запускает**: шаблон пода в манифесте не меняется, поэтому Deployment
 остаётся прежним и под не пересоздаётся — нужен явный `rollout restart`.
 
-⚠️ У `gross-view-api` `strategy: Recreate` (Liquibase на старте не должен идти с двух подов одновременно),
-поэтому во время ролл-аута `/api` недоступен, пока новый под не пройдёт `startupProbe` (до ~5 минут холодного
-старта Spring Boot). `revisionHistoryLimit: 2` (единственный Deployment с ненулевым значением) позволяет
+⚠️ У `gross-view-api` `strategy: RollingUpdate` с `maxSurge: 1` / `maxUnavailable: 0`: сначала создаётся
+новый под, он должен пройти `startupProbe` и `readinessProbe` (группа readiness включает проверку БД),
+выдержать `minReadySeconds: 10` — и только после этого Kubernetes удаляет старый под. `rollout restart`
+больше **не** прерывает обслуживание `/api`: всё время холодного старта Spring Boot (до 10 минут) трафик
+идёт на старый под. Если новый под не станет готовым, ролл-аут останавливается, а старый продолжает
+работать — `kubectl -n gross-view get pods -l app.kubernetes.io/name=gross-view-api -w` покажет две
+реплики на время ролл-аута.
+
+⚠️ Пока идёт ролл-аут, две версии приложения работают с одной схемой БД, поэтому миграции Liquibase должны
+быть **обратно совместимыми на один релиз** (expand/contract): добавляйте колонки/таблицы, но не удаляйте и
+не переименовывайте то, что ещё читает предыдущая версия; удаление — отдельным релизом после того, как
+старый код ушёл. Конкурентных миграций нет: Liquibase берёт `DATABASECHANGELOGLOCK`, и второй под ждёт
+освобождения блокировки (до 8 минут, `SPRING_LIQUIBASE_CHANGE_LOG_LOCK_WAIT_TIME`). Плавное завершение
+старого пода: `SERVER_SHUTDOWN=graceful` + `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE=50s` + `preStop`
+sleep 5 с, `terminationGracePeriodSeconds: 60` (долгие SSE-стримы чата при ролл-ауте всё же обрываются).
+
+`revisionHistoryLimit: 2` (единственный Deployment с ненулевым значением) позволяет
 `kubectl -n gross-view rollout undo deployment/gross-view-api`, но при теге `:latest` откат вернёт только
 предыдущий шаблон, не предыдущий образ — для настоящего отката публикуйте версионированный тег и меняйте
 `image:` в манифесте.
