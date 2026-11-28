@@ -79,7 +79,11 @@ spec:
               mountPath: /shared
       containers:
         - name: nginx
-          image: dockerhub.timeweb.cloud/library/nginx:stable-alpine
+          # Pin the exact stable release instead of the floating `stable-alpine`
+          # tag: 1.30.8 (2026-11-23) fixes CVE-2026-132779 and the earlier
+          # 1.30.x advisories; a floating tag can keep serving a vulnerable
+          # cached build after a node/image refresh.
+          image: dockerhub.timeweb.cloud/library/nginx:1.30.8-alpine
           ports:
             - name: http
               containerPort: 80

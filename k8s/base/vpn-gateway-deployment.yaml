@@ -205,7 +205,9 @@ spec:
         # wg0 to carry 10.2.2.3, otherwise nginx fails to bind the stream listen
         # address and exits.
         - name: proxy
-          image: dockerhub.timeweb.cloud/library/nginx:stable-alpine
+          # Same pinned stable nginx as the main proxy (CVE-2026-132779 and the
+          # earlier 1.30.x advisories); keep in sync with nginx-deployment.yaml.
+          image: dockerhub.timeweb.cloud/library/nginx:1.30.8-alpine
           command:
             - /bin/sh
             - -c
