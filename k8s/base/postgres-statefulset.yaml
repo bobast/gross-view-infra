@@ -25,6 +25,13 @@ spec:
     spec:
       securityContext:
         fsGroup: 70
+        # Временный workaround для ядра 7.0.0-44-generic (Ubuntu 26.04):
+        # containerd стекует профиль как cri-containerd.apparmor.d//&unconfined,
+        # из-за чего gosu в entrypoint образа postgres зависает в AllThreadsSyscall
+        # на 100% CPU и сервер никогда не стартует (Ubuntu LP #2172531 / AppArmor #676).
+        # Снять после выхода исправленного ядра и проверить метку /proc/1/attr/current.
+        appArmorProfile:
+          type: Unconfined
       volumes:
         - name: init-scripts
           configMap:

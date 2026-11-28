@@ -108,6 +108,15 @@ spec:
             capabilities:
               drop:
                 - ALL
+              # The wireguard container's s6 init (`lsiown -R abc:abc /config`)
+              # re-owns the shared emptyDir and wg0.conf as 911:911. On the next
+              # pod start this root-run init container must be able to truncate
+              # that file and chmod it to 600; without DAC_OVERRIDE/FOWNER it
+              # fails with "Permission denied" and lands in CrashLoopBackOff
+              # (diagnosed 2026-11-28 after a pod restart).
+              add:
+                - DAC_OVERRIDE
+                - FOWNER
           volumeMounts:
             - name: vpn-entrypoint
               mountPath: /vpn/entrypoint.sh
