@@ -1,3 +1,13 @@
+# Docker embedded resolver (127.0.0.11) forwards external names to these
+# upstreams. Pin them explicitly: when Docker starts before NetworkManager has
+# written the real host resolvers, a container created at boot inherits
+# loopback placeholders (127.0.0.1/::1) and all external names return SERVFAIL
+# (diagnosed 2026-12-23: opencode could not resolve api.deepseek.com, so LLM
+# calls failed with AI_APICallError and handler requests had no answer).
+x-dns: &gv-dns
+  - ${GV_DNS_PRIMARY:-77.88.8.8}
+  - ${GV_DNS_SECONDARY:-85.21.192.3}
+
 services:
   postgres:
     image: timescale/timescaledb:2.17.2-pg16
@@ -20,6 +30,7 @@ services:
     # Start postgres automatically with the docker daemon (host boot / `docker
     # daemon restart`) instead of only after an explicit `docker compose up`.
     restart: always
+    dns: *gv-dns
     networks:
       keycloak_network:
         ipv4_address: 172.28.0.2
@@ -51,6 +62,7 @@ services:
     ports:
       - 8080:8080
     restart: always
+    dns: *gv-dns
     volumes:
       - ./themes:/opt/keycloak/themes
       - ./gross-view-realm.json:/opt/keycloak/data/import/gross-view-realm.json
@@ -84,6 +96,7 @@ services:
     # its own as soon as scripts/generate-self-signed-cert.sh has written the
     # certificate + key.
     restart: always
+    dns: *gv-dns
     # No depends_on keycloak: nginx no longer proxies /sso to the local
     # container — it redirects to the production Keycloak
     # (https://mint-box.ru/sso). The local keycloak service is kept for
@@ -140,6 +153,17 @@ services:
       # mapping is optional — kept for debugging only.
       - "127.0.0.1:19876:19876"
     restart: always
+    dns: *gv-dns
+    healthcheck:
+      # Catches the boot-race DNS regression: `getent` uses the container's
+      # resolver (127.0.0.11 -> external DNS from x-dns). Without upstream DNS
+      # api.deepseek.com is unresolvable and opencode answers LLM calls with
+      # AI_APICallError (no assistant text for gross-view-handler).
+      test: ["CMD-SHELL", "getent hosts api.deepseek.com >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     extra_hosts:
       # gross-view.local must resolve to the nginx proxy (TLS termination): inside the
       # container the name otherwise hits its own loopback (127.0.0.1) and the

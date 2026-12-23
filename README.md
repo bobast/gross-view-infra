@@ -144,6 +144,39 @@ TLS-хендшейк с `https://gross-view.local:443`). После каждог
 контейнера; для уже созданных контейнеров — `docker-compose up -d` либо
 `docker update --restart=always <container>`).
 
+### DNS контейнеров (обязательно для внешних LLM API)
+
+Все сервисы получают явный `dns:` из якоря `x-dns` (`docker-compose.yml`):
+`GV_DNS_PRIMARY` (по умолчанию `77.88.8.8`) и `GV_DNS_SECONDARY`
+(по умолчанию `85.21.192.3`). Это внешние upstream-серверы встроенного DNS
+Docker `127.0.0.11`; резолв имён контейнеров (`postgres`, `keycloak` и т.д.)
+продолжает работать через встроенный DNS.
+
+Зачем: если Docker стартует раньше NetworkManager и создаёт контейнеры до
+записи реальных DNS хоста в `/etc/resolv.conf`, контейнер получает
+`ExtServers: [host(127.0.0.1), host(::1)]` — резолвера на loopback нет, и
+`api.deepseek.com` (как и другие внешние имена) отвечает `SERVFAIL`. В
+`opencode` это даёт `AI_APICallError: Cannot connect to API…` и запросы
+handler остаются без ответа (диагноз 2026-12-23). Явный `dns:` исключает
+зависимость от порядка старта. В `.env` можно переопределить DNS под текущую
+сеть; после изменения `docker-compose.yml` пересоздайте контейнеры (минимум
+`docker compose up -d --force-recreate opencode`).
+
+Проверка после пересоздания:
+
+```bash
+docker compose ps                       # opencode healthy
+docker compose exec -T opencode getent hosts api.deepseek.com
+# должен вернуть IP; при SERVFAIL — проверить dns в `docker inspect` и .env
+```
+
+Ручной runbook при жалобе «запросы handler без ответа»: проверить
+`docker compose exec -T opencode nslookup api.deepseek.com 127.0.0.11`
+(`SERVFAIL` = проблема DNS) и при необходимости доступность HTTPS до
+`api.deepseek.com` из контейнера (`wget`/`nc`); если DNS резолвится, а HTTPS
+не идёт — проверять внешний маршрут/VPN хоста. См. также `AGENTS.md`, note
+«DNS контейнеров и гонка старта Docker/NetworkManager».
+
 ## Переменные окружения (.env)
 
 Обязательные:
