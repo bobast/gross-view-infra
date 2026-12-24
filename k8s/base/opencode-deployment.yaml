@@ -97,7 +97,7 @@ spec:
                 - -c
                 - >-
                   wget -q -O /dev/null
-                  --header "Authorization: Basic $(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64)"
+                  --header "Authorization: Basic $(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 | tr -d '\n')"
                   http://127.0.0.1:4096/api/info
             periodSeconds: 5
             timeoutSeconds: 5
@@ -109,7 +109,7 @@ spec:
                 - -c
                 - >-
                   wget -q -O /dev/null
-                  --header "Authorization: Basic $(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64)"
+                  --header "Authorization: Basic $(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 | tr -d '\n')"
                   http://127.0.0.1:4096/api/info
             periodSeconds: 15
             timeoutSeconds: 5
@@ -121,7 +121,7 @@ spec:
                 - -c
                 - >-
                   wget -q -O /dev/null
-                  --header "Authorization: Basic $(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64)"
+                  --header "Authorization: Basic $(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 | tr -d '\n')"
                   http://127.0.0.1:4096/api/info
             periodSeconds: 15
             timeoutSeconds: 5

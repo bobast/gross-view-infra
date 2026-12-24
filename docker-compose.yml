@@ -168,7 +168,7 @@ services:
         - CMD-SHELL
         - >-
           getent hosts api.deepseek.com >/dev/null 2>&1 &&
-          wget -q -O /dev/null --header "Authorization: Basic $$(printf 'opencode:%s' "$$OPENCODE_PASSWORD" | base64)" http://127.0.0.1:4096/api/info
+          wget -q -O /dev/null --header "Authorization: Basic $$(printf 'opencode:%s' "$$OPENCODE_PASSWORD" | base64 | tr -d '\n')" http://127.0.0.1:4096/api/info
       interval: 30s
       timeout: 5s
       retries: 3
