@@ -108,7 +108,10 @@ services:
       - host.docker.internal:host-gateway
 
   opencode:
-    image: ghcr.io/anomalyco/opencode:latest
+    # Pinned to the latest stable v1 line: upstream 2.x replaces the REST API
+    # (/api/..., mandatory Basic auth) in a way gross-view-handler does not
+    # support yet; GHCR :latest is stale and resolves to 1.19.6 (2026-12-24).
+    image: ghcr.io/anomalyco/opencode:1.19.6
     entrypoint: ["/bin/sh", "/entrypoint.sh"]
     environment:
       # No server-side auth: the handler→opencode direction passes the real
