@@ -279,7 +279,7 @@ cmd_rotate() {
     echo "==> verified: pod ${pod} ${ev}=$(mask "$got") (matches Vault/Secret)"
     echo "Done — repeat the previously failing model call."
     # opencode keeps MCP registrations in memory only: a restarted pod has an empty
-    # GET /mcp until the handler registers the per-workspace server again. The
+    # GET /api/mcp until the handler registers the per-workspace server again. The
     # handler does that on the next request (gross-view-handler §12.13).
     echo "Note: opencode does not persist MCP registrations — the handler re-registers"
     echo "      the per-workspace server on the next assistant request. If the panel still"

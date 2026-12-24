@@ -108,20 +108,20 @@ services:
       - host.docker.internal:host-gateway
 
   opencode:
-    # Pinned to the latest stable v1 line: upstream 2.x replaces the REST API
-    # (/api/..., mandatory Basic auth) in a way gross-view-handler does not
-    # support yet; GHCR :latest is stale and resolves to 1.19.6 (2026-12-24).
-    image: ghcr.io/anomalyco/opencode:1.19.6
+    # opencode v2.6.7 pinned exactly (v2 replaces the REST API with /api/... and
+    # requires HTTP Basic auth on `opencode serve`).
+    image: ghcr.io/anomalyco/opencode:2.6.7
     entrypoint: ["/bin/sh", "/entrypoint.sh"]
     environment:
-      # No server-side auth: the handler→opencode direction passes the real
-      # user's JWT (attribution), not Basic auth — the server runs on the internal
-      # network without its own credentials (gross-view-handler change).
+      # opencode v2 requires Basic auth (opencode:<password>) on every API call.
+      # gross-view-handler sends the same secret as OPENCODE_API_PASSWORD.
+      # Required: fail compose interpolation instead of generating a random password.
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?set OPENCODE_PASSWORD in .env}
       # MCP-подключения НЕ настраиваются статично: handler регистрирует ОДИН сервер
       # на пару «пользователь + пространство» gross-view-<ws>-<userHash> через
-      # POST /mcp (Authorization: Bearer <mcp-jwt> + X-Workspace-Id), если на
-      # handler-е OPENCODE_MCP_SHARED_AGENT=true (в debug-профиле включено).
-      # Статичный общий OAuth-сервер (OPENCODE_MCP_* envs) удалён 2026-09-24 —
+      # PUT /api/experimental/mcp/<name> (Authorization: Bearer <mcp-jwt> +
+      # X-Workspace-Id), если на handler-е OPENCODE_MCP_SHARED_AGENT=true (в debug-профиле
+      # включено). Статичный общий OAuth-сервер (OPENCODE_MCP_* envs) удалён 2026-09-24 —
       # см. §9 docs/opencode-mcp-integration.md.
       BROWSER: "none"
       # LLM provider keys come from the environment (no auth.json / /connect needed):
@@ -162,11 +162,17 @@ services:
       # resolver (127.0.0.11 -> external DNS from x-dns). Without upstream DNS
       # api.deepseek.com is unresolvable and opencode answers LLM calls with
       # AI_APICallError (no assistant text for gross-view-handler).
-      test: ["CMD-SHELL", "getent hosts api.deepseek.com >/dev/null 2>&1"]
+      # Also checks the authenticated v2 API: GET / is served by SPA before the
+      # API is ready, so only /api/info (Basic auth) proves the server is usable.
+      test:
+        - CMD-SHELL
+        - >-
+          getent hosts api.deepseek.com >/dev/null 2>&1 &&
+          wget -q -O /dev/null --header "Authorization: Basic $$(printf 'opencode:%s' "$$OPENCODE_PASSWORD" | base64)" http://127.0.0.1:4096/api/info
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 30s
     extra_hosts:
       # gross-view.local must resolve to the nginx proxy (TLS termination): inside the
       # container the name otherwise hits its own loopback (127.0.0.1) and the

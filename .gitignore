@@ -10,3 +10,4 @@
 # The cluster-side keys live in the Secret `vpn-gateway-keys`, never in git.
 /vpn/
 *.wg.conf
+/backups/
