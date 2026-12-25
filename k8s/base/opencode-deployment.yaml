@@ -13,6 +13,11 @@ spec:
   replicas: 1
   # Keep no old ReplicaSets: obsolete revisions for nonexistent pods are cleaned up.
   revisionHistoryLimit: 0
+  # SQLite lives on a ReadWriteOnce PVC and must not be opened by two pods at
+  # once (especially during the one-way v1->v2 schema migration). Recreate
+  # guarantees the old pod is gone before the new one starts.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: opencode
@@ -31,19 +36,23 @@ spec:
         # run `kubectl apply -k .` (or `rollout restart deployment/opencode`).
         gross-view/secret-version: "2026-10-27-1"
     spec:
+      terminationGracePeriodSeconds: 30
       containers:
         - name: opencode
-          image: ghcr.io/anomalyco/opencode:latest
+          image: ghcr.io/anomalyco/opencode:2.6.7
+          imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "/entrypoint.sh"]
           env:
-            # No server-side auth: the handler→opencode direction passes the real
-            # user's JWT (attribution), not Basic auth — the server runs on the internal
-            # network without its own credentials (gross-view-handler change).
+            # opencode v2 requires HTTP Basic auth (opencode:<password>) on every
+            # API call. gross-view-handler uses the same Vault key as OPENCODE_API_PASSWORD.
+            - name: OPENCODE_PASSWORD
+              valueFrom: { secretKeyRef: { name: gross-view-secrets, key: opencode_password, optional: true } }
             # MCP servers are NOT configured statically: for each session the handler
             # registers an isolated server (gross-view-<ws>-<userHash>-<sessionHash>)
-            # via POST /mcp (Authorization: Bearer <mcp-jwt> + X-Workspace-Id) and
-            # tears it down with DELETE /mcp on session end. The static shared OAuth
-            # server (OPENCODE_MCP_URL/CLIENT_ID/SCOPE) was removed 2026-09-24.
+            # via PUT /api/experimental/mcp/<name> (Authorization: Bearer <mcp-jwt> +
+            # X-Workspace-Id) and tears it down with DELETE /api/experimental/mcp/<name>
+            # on session end. The static shared OAuth server
+            # (OPENCODE_MCP_URL/CLIENT_ID/SCOPE) was removed 2026-09-24.
             - name: BROWSER
               value: "none"
             # LLM provider keys; the opencode server reads them directly as provider
@@ -79,22 +88,44 @@ spec:
               mountPath: /entrypoint.sh
               subPath: entrypoint.sh
               readOnly: true
+          # GET / is served by the embedded SPA before the API is ready, so probes
+          # must hit authenticated /api/info (returns 503 until the API is ready).
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  wget -q -O /dev/null
+                  --header "Authorization: Basic $(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 | tr -d '\n')"
+                  http://127.0.0.1:4096/api/info
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
           readinessProbe:
-            httpGet:
-              path: /
-              port: http
-            initialDelaySeconds: 60
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  wget -q -O /dev/null
+                  --header "Authorization: Basic $(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 | tr -d '\n')"
+                  http://127.0.0.1:4096/api/info
             periodSeconds: 15
             timeoutSeconds: 5
-            failureThreshold: 20
+            failureThreshold: 3
           livenessProbe:
-            httpGet:
-              path: /
-              port: http
-            initialDelaySeconds: 90
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  wget -q -O /dev/null
+                  --header "Authorization: Basic $(printf 'opencode:%s' "$OPENCODE_PASSWORD" | base64 | tr -d '\n')"
+                  http://127.0.0.1:4096/api/info
             periodSeconds: 15
             timeoutSeconds: 5
-            failureThreshold: 20
+            failureThreshold: 3
           resources:
             requests:
               cpu: 250m

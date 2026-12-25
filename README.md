@@ -131,7 +131,7 @@ TLS-хендшейк с `https://gross-view.local:443`). После каждог
 | postgres   | 172.28.0.2    | 5432           | Основная БД (TimescaleDB)                 |
 | keycloak   | 172.28.0.3    | 8080           | Локальный Keycloak (realm/тема; /sso идёт в mint-box.ru) |
 | nginx      | 172.28.0.4    | 80, 443        | Reverse proxy (/sso → mint-box.ru, /api, /)|
-| opencode   | 172.28.0.5    | 4096           | AI coding agent (web UI)                  |
+| opencode   | 172.28.0.5    | 4096           | AI coding agent (opencode v2.6.7, web UI + API) |
 
 > Vault в docker-compose **удалён (2026-10-19)** — он работает только в Kubernetes
 > (`k8s/base/vault-*.yaml`, ClusterIP `vault.gross-view.svc.cluster.local:8200`).
@@ -196,9 +196,45 @@ GV_DB_PSWD=
 
 KEYCLOAK_ADMIN=
 KEYCLOAK_ADMIN_PASSWORD=
+
+# Обязателен для opencode v2.6.7 (HTTP Basic auth opencode:<password>).
+# То же значение задать в ../gross-view-handler/debug.env как OPENCODE_API_PASSWORD
+# для локального запуска handler-а на хосте.
+OPENCODE_PASSWORD=
 ```
 
-`.env` и `certs/` в `.gitignore` — не коммитьте их.
+`.env` и `certs/` в `.gitignore` — не коммитьте их. Значение `OPENCODE_PASSWORD` и пароль
+в `../gross-view-handler/debug.env` (`OPENCODE_API_PASSWORD`) должны совпадать.
+
+### OpenCode v2: миграция данных, backup и пароль
+
+opencode обновлён до `v2.6.7` (`opencode serve` + mandatory HTTP Basic auth на всех
+`/api/...`; пользовательский JWT в opencode больше не передаётся — handler шлёт
+`Authorization: Basic` и оставляет атрибуцию у себя). v2 один раз автоматически и
+**необратимо** мигрирует SQLite `opencode.db` (forward-only); обратной миграции нет.
+Перед первым запуском v2 обязательно сделать backup:
+
+```bash
+# docker compose: остановит opencode, архивирует volume, поднимет обратно
+sudo ./scripts/opencode-data-backup.sh docker
+# k8s: scale deployment/opencode 0, helper-pod архивирует PVC, вернёт replicas
+./scripts/opencode-data-backup.sh k8s
+```
+
+Откат после неудачной миграции: остановить/scale 0 opencode, восстановить архив
+(`./scripts/opencode-data-restore.sh docker <archive.tar.gz>` или
+`./scripts/opencode-data-restore.sh k8s <archive.tar.gz>`) и вернуть манифест/образ
+`ghcr.io/anomalyco/opencode:1.19.6` (плюс предыдущий образ handler-а).
+
+K8s cutover (короткое окно недоступности, т.к. старый handler несовместим с v2
+opencode, а новый — с v1): заранее заполнить `opencode_password` в Vault реальным
+случайным значением (`vault kv patch secret/gross-view opencode_password=<...>`),
+сделать backup, затем одновременно применить обновлённый `k8s/base/eso-externalsecret.yaml`
+(из него удалены legacy-ключи `opencode_server_*`/`opencode_agent_*` — их нужно удалить
+из живого Vault в том же окне, иначе ESO перестанет синкать Secret), новый образ
+handler-а и `kubectl apply -k .` (opencode Deployment имеет `strategy: Recreate`).
+До первого старта v2 entrypoint проверит непустой `OPENCODE_PASSWORD` (плейсхолдер
+`changeme` только предупреждает). Пробы opencode — authenticated `wget` на `/api/info`.
 
 ## Деплой в K8s
 
@@ -258,7 +294,7 @@ kubectl -n gross-view rollout status deployment/opencode
 `WARN: <VAR> still holds a placeholder …`, если видит плейсхолдер, — это тот же диагноз в логах пода.
 
 ⚠️ **Рестарт opencode сбрасывает MCP-регистрации.** Сервер `gross-view-<workspaceId>-<userHash>`
-создаётся handler-ом динамически (`POST /mcp`) и не персистится агентом, поэтому после любого
+создаётся handler-ом динамически (`PUT /api/experimental/mcp/<name>`) и не персистится агентом, поэтому после любого
 пересоздания пода панель ассистента может показать «MCP-серверы не обнаружены». С 2026-10-27 handler
 сверяется с агентом в `McpSessionCredentialService.prepare()` и регистрирует сервер заново на первом
 же запросе (перезагрузите страницу ассистента). На образе handler-а без этой правки помогает

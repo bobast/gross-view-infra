@@ -3,11 +3,11 @@ set -e
 
 # opencode entrypoint (docker-compose / k8s).
 # Generates the mcp-first agent and skill reference, writes
-# /root/.config/opencode/opencode.json, then execs `opencode web`.
+# /root/.config/opencode/opencode.json, then execs `opencode serve` (v2).
 #
 # MCP-подключение агента к MCP-сервису handler-а (/api/mcp) НЕ настраивается здесь
 # статично. Одно подключение регистрируется на пару «пользователь + пространство»
-# динамически gross-view-handler через POST /mcp с заголовками:
+# динамически gross-view-handler через PUT /api/experimental/mcp/<name> с заголовками:
 #   Authorization: Bearer <mcp-jwt>
 #   X-Workspace-Id: <workspaceId>
 # (<mcp-jwt> выпускается handler-ом по токену из заголовка запроса пользователя —
@@ -15,7 +15,7 @@ set -e
 # gross-view-<workspaceId>-<userHash>.
 #
 # Регистрация выполняется только при OPENCODE_MCP_SHARED_AGENT=true на handler-е
-# (по умолчанию false: POST /mcp в opencode глобальный для процесса, поэтому
+# (по умолчанию false: PUT /api/experimental/mcp/<name> в opencode глобальный для процесса, поэтому
 # per-user серверы видны всем диалогам; в debug-профиле локальной однопользовательской
 # установки включено). Без этого инструментов gross-view-* в сессии нет.
 #
@@ -66,6 +66,23 @@ check_provider_key XAI_API_KEY "${XAI_API_KEY:-}"
 unset _name _value
 
 # ---------------------------------------------------------------------------
+# OpenCode server Basic-auth password (v2 requires it for `opencode serve`)
+# ---------------------------------------------------------------------------
+# The handler sends `Authorization: Basic base64(opencode:<OPENCODE_PASSWORD>)`.
+# An empty value makes v2 generate a random password and log it, leaving the
+# handler with permanent 401s — fail fast instead. A placeholder is still
+# accepted (like provider keys) so a fresh cluster can bootstrap, but warned.
+if [ -z "${OPENCODE_PASSWORD:-}" ]; then
+  echo "ERROR: OPENCODE_PASSWORD is empty — opencode serve requires a stable password for gross-view-handler" >&2
+  exit 1
+fi
+case "$OPENCODE_PASSWORD" in
+  changeme*|change_me*|REPLACE_WITH_*|*PLACEHOLDER*)
+    echo "WARN: OPENCODE_PASSWORD still holds a placeholder — replace it in Vault/.env before production." >&2
+    ;;
+esac
+
+# ---------------------------------------------------------------------------
 # Write opencode.json
 # ---------------------------------------------------------------------------
 mkdir -p "$CONFIG_DIR"
@@ -99,17 +116,34 @@ cat > "$AGENT_FILE" <<'AGENTEOF'
 ---
 description: Глубокий финансовый анализатор gross-view. Используй для любых вопросов об учёте, финансах, отчётах, планах счетов. Сначала проверяй MCP-инструменты.
 mode: primary
-permission:
-  edit: deny
-  write: deny
-  bash: deny
-  read: allow
-  glob: allow
-  grep: allow
-  task: allow
-  skill: allow
-  webfetch: allow
-  websearch: allow
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "*"
+    effect: deny
+  - action: read
+    resource: "*"
+    effect: allow
+  - action: glob
+    resource: "*"
+    effect: allow
+  - action: grep
+    resource: "*"
+    effect: allow
+  - action: subagent
+    resource: "*"
+    effect: allow
+  - action: skill
+    resource: "*"
+    effect: allow
+  - action: webfetch
+    resource: "*"
+    effect: allow
+  - action: websearch
+    resource: "*"
+    effect: allow
 ---
 
 Вы — финансовый аналитик gross-view. ПРИОРИТЕТНЫЙ ПОРЯДОК ДЕЙСТВИЙ:
@@ -225,4 +259,4 @@ MCP отключён на handler-е (`OPENCODE_MCP_SHARED_AGENT=false`, без�
 SKILLEOF
 echo "==> mcp-first skill defined (tool reference)"
 
-exec opencode web --port 4096 --hostname 0.0.0.0
+exec opencode serve --port 4096 --hostname 0.0.0.0

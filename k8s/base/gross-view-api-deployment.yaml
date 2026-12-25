@@ -110,9 +110,17 @@ spec:
               value: "true"
             - name: OPENCODE_BASE_URL
               value: http://opencode.gross-view.svc.cluster.local:4096
+            # Basic-auth password for opencode v2 (`opencode:<password>`); the
+            # same Vault key is injected into the opencode pod as OPENCODE_PASSWORD.
+            - name: OPENCODE_API_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gross-view-secrets
+                  key: opencode_password
+                  optional: true
             # Enable per-user MCP registration on the shared agent.
             #
-            # SECURITY: `POST /mcp` in opencode is process-global, so a
+            # SECURITY: `PUT /api/experimental/mcp/<name>` in opencode is process-global, so a
             # per-user server (and the user's JWT in its headers) becomes
             # visible to every chat session served by this agent. This is
             # acceptable only for a single-user/single-tenant installation.

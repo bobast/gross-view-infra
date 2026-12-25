@@ -1,5 +1,25 @@
 # OpenCode ↔ gross-view MCP: integration plan (docker + k8s)
 
+> **Обновление v2.6.7 (2026-12-24, актуально):** opencode переведён на v2.6.7
+> (`opencode serve` + обязательный HTTP Basic auth `opencode:<OPENCODE_PASSWORD>`).
+> Внешний контракт handler-а (`/api/opencode/**`, `/api/mcp`) сохранён; внутри
+> handler использует адаптер `OpenCodeV2Client`/`OpenCodeClient` к v2 API:
+> - handler → opencode: `Authorization: Basic` (`OPENCODE_API_PASSWORD`), JWT
+>   пользователя в opencode больше не передаётся (атрибуция остаётся в handler-е);
+> - MCP-регистрация: `PUT /api/experimental/mcp/<name>` с `oauth:false`,
+>   `protocol:"legacy"` и заголовками `Authorization: Bearer <mcp-jwt>` +
+>   `X-Workspace-Id`; снятие — `DELETE /api/experimental/mcp/<name>`;
+>   список — `GET /api/mcp` (массив, не map);
+> - сессии/сообщения/провайдеры/конфиг — v2 `/api/session`, `/api/model`,
+>   `/api/integration`, `/api/credential`, `/api/config`; синхронный
+>   `sendMessage` реализован через `POST /api/session/{id}/prompt` →
+>   `POST /api/experimental/session/{id}/wait` → чтение history;
+> - данные мигрируются автоматически и необратимо при первом старте v2; перед
+>   миграцией — `scripts/opencode-data-backup.sh`.
+> Разделы ниже, упоминающие `/global/health`, `/session/...`, `POST /mcp`,
+> `DELETE /mcp`, Bearer-аутентификацию handler→opencode и «сервер без auth»,
+> описывают историческую схему v1 (диаграммы §8–§9 оставлены как история).
+>
 > Обновлено: 2026-10-30. Описывает, как MCP-сервер gross-view-handler (`/api/mcp`)
 > подключается к ИИ-агенту opencode, и все доработки инфраструктуры
 > (docker-compose и K8s-манифесты), необходимые для этого.
@@ -61,14 +81,11 @@
    (`ensureMember`/`ensureAnyRole(ADMIN, ANALYST)`) — двойная проверка
    (`@PreAuthorize` + сервис).
 3. Handler обращается к **серверу opencode по Feign** (`opencode.api.base-url`)
-   и **пробрасывает JWT текущего пользователя** в `Authorization: Bearer <jwt>`
-   (из `SecurityContextHolder`; при отсутствии JWT-контекста заголовок не
-   выставляется). Никаких постоянных учётных данных сервера
-   (`OPENCODE_SERVER_USERNAME`/`OPENCODE_SERVER_PASSWORD`) у handler-а больше нет —
-   сервер opencode живёт на внутренней сети без собственной аутентификации, JWT
-   служит для атрибуции вызовов в логах/сессиях opencode. Handler создаёт сессию,
-   фиксируя владельца + workspace в таблице `opencode_session`
-   (изоляция чатов между пользователями).
+   с HTTP Basic auth (`opencode:<OPENCODE_API_PASSWORD>`; v2 требует его на всех
+   `/api/...`; тот же секрет задан в контейнере opencode как `OPENCODE_PASSWORD`).
+   Пользовательский JWT в opencode больше не передаётся — атрибуция и проверка
+   прав остаются в handler-е. Handler создаёт сессию, фиксируя владельца +
+   workspace в таблице `opencode_session` (изоляция чатов между пользователями).
 
 ### 2.2 MCP (агент → handler `/api/mcp`)
 
@@ -118,11 +135,11 @@ Realm-роль `MCP` для подключения **не требуется** (
 
 Развёрнутый (общий) агент **не регистрирует статичное MCP-подключение**. Для
 каждой сессии пользователя handler динамически регистрирует **изолированный**
-MCP-сервер (`gross-view-<workspaceId>-<userHash>-<sessionHash>`) через `POST /mcp`
+MCP-сервер (`gross-view-<workspaceId>-<userHash>-<sessionHash>`) через `PUT /api/experimental/mcp/<name>`
 с заголовками `Authorization: Bearer <mcp-jwt>` + `X-Workspace-Id`, где `<mcp-jwt>`
 выпущен handler-ом из токена **заголовка запроса** пользователя (Token Exchange
 RFC 8693, audience `mcp`; фолбэк — сам access-токен). При завершении сессии
-(`deleteSession`/`abortSession`) handler снимает подключение (`DELETE /mcp`,
+(`deleteSession`/`abortSession`) handler снимает подключение (`DELETE /api/experimental/mcp/<name>`,
 best-effort, см. §10). Токены хранятся в in-memory реестре `McpSessionCredentialService`
 (owner + sessionId + workspaceId), в этом флоу **нет** `mcp-auth.json` на volume.
 
@@ -259,9 +276,9 @@ KC=/opt/keycloak/bin/kcadm.sh   # внутри контейнера keycloak
 3. MCP-подключения устанавливаются автоматически при обращении к сессии —
    вручную регистрировать/аутентифицировать агента **не нужно**. Проверка:
    открыть чат в UI (handler зарегистрирует `gross-view-<ws>-<userHash>-<sessionHash>`
-   через `POST /mcp`) и вызвать инструмент (`get_account_plan` и т.п.) — он
+   через `PUT /api/experimental/mcp/<name>`) и вызвать инструмент (`get_account_plan` и т.п.) — он
    отработает в workspace токена, выпущенного handler-ом. При завершении сессии
-   (удаление/abort) подключение снимается (`DELETE /mcp`, best-effort).
+   (удаление/abort) подключение снимается (`DELETE /api/experimental/mcp/<name>`, best-effort).
 
 > **Срок жизни токена.** Пер-сессионный MCP-токен минтится handler-ом из токена
 > заголовка запроса при каждом `prepare` (TTL в in-memory реестре) — отдельных
@@ -337,8 +354,9 @@ persistent volume (PVC/volume opencode-data) и переживают перез�
    `gross-view-handler-policy` уже провижинятся `vault/entrypoint.sh`; сам путь
    `secret/gross-view-handler-prod` надо создать в Vault перед деплоем (он не засеивается).
    **Никаких `OPENCODE_SERVER_USERNAME/PASSWORD` у handler-а больше нет** — сервер
-   opencode без собственной аутентификации (внутренняя сеть), вызовы идут со
-   сквозным JWT. `MCP_URL=https://mint-box.ru/api/mcp`.
+   opencode v2 требует HTTP Basic auth: handler получает `OPENCODE_API_PASSWORD`
+   из того же Vault-ключа `gross-view-secrets/opencode_password`, что и
+   `OPENCODE_PASSWORD` пода opencode. `MCP_URL=https://mint-box.ru/api/mcp`.
    (nginx в K8s **уже** резолвит `gross-view-api.gross-view.svc.cluster.local:8082`)
    Deployment живёт с 2026-10-22 с `OPENCODE_ENABLED=true` и
    `OPENCODE_BASE_URL=http://opencode.gross-view.svc.cluster.local:4096`; readiness/liveness — actuator
