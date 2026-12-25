@@ -254,7 +254,18 @@ handler-а и `kubectl apply -k .` (opencode Deployment имеет `strategy: Re
 
 Ключи провайдеров живут в Vault (`secret/gross-view`, свойства `<provider>_api_key`),
 ESO переносит их в Secret `gross-view-secrets`, а opencode читает их как env
-`<PROVIDER>_API_KEY`. Между записью в Vault и реальным применением **три pull-стадии**,
+`<PROVIDER>_API_KEY`. `k8s/base/eso-externalsecret.yaml` синхронизирует **все 8**
+ключей провайдеров (`anthropic`, `deepseek`, `google`, `groq`, `mistral`, `openai`,
+`openrouter`, `xai`); свежий `vault/entrypoint.sh` засеивает их **пустыми строками**.
+Пустой ключ — штатное onboarding-состояние: `opencode/entrypoint.sh` пишет
+`WARN: <VAR> is empty …` в stderr, но контейнер остаётся запущенным (без
+провайдеров), а не уходит в CrashLoop. ESO падает **всем** синком, если в Vault
+отсутствует хотя бы одно свойство из списка; seed на существующий кластер повторно
+не применяется, поэтому недостающие ключи надо добавить в `secret/gross-view` до
+применения обновлённого ExternalSecret (например `vault kv patch ...` или
+`./scripts/rotate-llm-key.sh <provider> --from-env` для реального ключа).
+
+Между записью в Vault и реальным применением **три pull-стадии**,
 и каждая молча оставляет старое значение:
 
 1. ESO синхронизирует Vault → Secret только по `refreshInterval: 1h` или по аннотации `force-sync`;
@@ -270,13 +281,25 @@ ESO переносит их в Secret `gross-view-secrets`, а opencode чита
 ```bash
 # ключ из переменной окружения — не попадает в history и в argv
 DEEPSEEK_API_KEY='sk-...' ./scripts/rotate-llm-key.sh deepseek --from-env
-./scripts/rotate-llm-key.sh --list      # состояние всех провайдеров + дрейф env относительно Secret
+./scripts/rotate-llm-key.sh --list      # состояние всех провайдеров + дрейф env относительно Secret (exit 0)
+./scripts/rotate-llm-key.sh --check     # то же, но exit != 0, если хотя бы один STATE != ok
 ```
+
+`--check` проверяет все 8 провайдеров и завершается ненулевым кодом для любого
+не-`ok` состояния (не засеян, placeholder, env unset в поде, stale env, нет
+running-пода); `--list` остаётся информационным и возвращает 0. Оба режима требуют
+kubectl-контекст кластера; `--help` и `bash -n` работают офлайн.
 
 Скрипт: `vault kv patch` (значение читается из stdin, RTOKEN берётся из `/vault/data/init.json` пода
 или `VAULT_TOKEN`) → `force-sync` на `ExternalSecret` → ожидание нового значения в Secret →
 `rollout restart deployment/opencode` → проверка env в новом поде. Флаги: `--dry-run`,
 `--skip-restart`, `--timeout <sec>`; провайдеры: `deepseek openai anthropic openrouter google groq mistral xai`.
+
+Офлайн-валидация репозитория перед пушем/PR (kustomize build, `bash -n` всех
+скриптов, byte-identical ConfigMap-ов, согласованность 8 provider-ключей
+Vault/ESO/Deployment, `--help` rotate-скрипта): `./scripts/validate-infra.sh`.
+Тот же скрипт запускается в GitHub Actions `.github/workflows/validate.yml` на
+push/pull_request.
 
 Вручную (Windows/PowerShell, без скрипта):
 
@@ -291,7 +314,9 @@ kubectl -n gross-view rollout status deployment/opencode
 Проверка: `kubectl -n gross-view exec deploy/opencode -- printenv DEEPSEEK_API_KEY` возвращает новый
 ключ (не пусто и не `REPLACE_WITH_…`). Запись ключа в Vault без `force-sync` и без рестарта пода —
 самая частая причина «ключ указан, но не применяется». Entrypoint opencode при старте пишет
-`WARN: <VAR> still holds a placeholder …`, если видит плейсхолдер, — это тот же диагноз в логах пода.
+`WARN: <VAR> is empty …` для пустого ключа (штатный empty-key onboarding: под живёт, провайдер
+сообщает missing credentials) или `WARN: <VAR> still holds a placeholder …` для плейсхолдера —
+это тот же диагноз в логах пода.
 
 ⚠️ **Рестарт opencode сбрасывает MCP-регистрации.** Сервер `gross-view-<workspaceId>-<userHash>`
 создаётся handler-ом динамически (`PUT /api/experimental/mcp/<name>`) и не персистится агентом, поэтому после любого

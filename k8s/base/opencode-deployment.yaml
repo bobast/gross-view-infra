@@ -57,7 +57,8 @@ spec:
               value: "none"
             # LLM provider keys; the opencode server reads them directly as provider
             # credentials (matches docker-compose <PROVIDER>_API_KEY passthrough).
-            # Some keys may be missing in gross-view-secrets on this cluster; keep optional.
+            # All 8 keys are synced from Vault by ESO (seeded empty on a fresh cluster).
+            # Keep optional so the pod can still start if the Secret lags or lacks a key.
             - name: DEEPSEEK_API_KEY
               valueFrom: { secretKeyRef: { name: gross-view-secrets, key: deepseek_api_key, optional: true } }
             - name: OPENAI_API_KEY

@@ -1,5 +1,6 @@
 # Vault server configuration — shared by docker-compose and K8s.
-# Keep in sync with k8s/base/vault-entrypoint-configmap.yaml (data.vault-config.hcl).
+# Keep in sync with the embedded copy in the other location:
+# vault/vault-config.hcl <-> k8s/base/vault-entrypoint-configmap.yaml.
 storage "file" {
   path = "/vault/data"
 }

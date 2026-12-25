@@ -17,7 +17,8 @@
 #   ./scripts/rotate-llm-key.sh <provider> --from-env     # key taken from $<PROVIDER>_API_KEY
 #   ./scripts/rotate-llm-key.sh <provider>               # key is prompted for (not echoed)
 #   ./scripts/rotate-llm-key.sh <provider> <api-key>     # key as an argument (lands in shell history)
-#   ./scripts/rotate-llm-key.sh --list                   # state of every provider key
+#   ./scripts/rotate-llm-key.sh --list                   # state of every provider key (informational; exit 0)
+#   ./scripts/rotate-llm-key.sh --check                  # same table; exit non-zero unless every provider is ok
 #
 # Providers: deepseek openai anthropic openrouter google groq mistral xai
 #
@@ -26,6 +27,8 @@
 #   --skip-restart   write to Vault + force ESO sync only, do not restart opencode
 #   --dry-run        print what would happen, change nothing
 #   --timeout <sec>  how long to wait for the ESO sync (default 180)
+#   --list           print provider key state and env drift; always exits 0 for a present Secret
+#   --check          print provider key state; exit non-zero if any state is not ok
 #
 # Env overrides: NAMESPACE (gross-view), VAULT_DEPLOYMENT (vault), VAULT_MOUNT
 #                (secret), VAULT_PATH (gross-view), ESO_NAME (gross-view-secrets),
@@ -56,7 +59,35 @@ SKIP_RESTART=0
 FROM_ENV=0
 
 usage() {
-  sed -n '2,38p' "$0"
+  cat <<'EOF'
+Rotates an LLM provider API key end-to-end: Vault -> ESO -> Secret -> opencode pod.
+
+Usage:
+  ./scripts/rotate-llm-key.sh <provider> --from-env     # key taken from $<PROVIDER>_API_KEY
+  ./scripts/rotate-llm-key.sh <provider>               # key is prompted for (not echoed)
+  ./scripts/rotate-llm-key.sh <provider> <api-key>     # key as an argument (lands in shell history)
+  ./scripts/rotate-llm-key.sh --list                   # state of every provider key (informational; exit 0)
+  ./scripts/rotate-llm-key.sh --check                  # same table; exit non-zero unless every provider is ok
+
+Providers: deepseek openai anthropic openrouter google groq mistral xai
+
+Flags:
+  --from-env       read the new key from the environment instead of argv/prompt
+  --skip-restart   write to Vault + force ESO sync only, do not restart opencode
+  --dry-run        print what would happen, change nothing
+  --timeout <sec>  how long to wait for the ESO sync (default 180)
+  --list           print provider key state and env drift; always exits 0 for a present Secret
+  --check          print provider key state; exit non-zero if any state is not ok
+
+Env overrides: NAMESPACE (gross-view), VAULT_DEPLOYMENT (vault), VAULT_MOUNT
+               (secret), VAULT_PATH (gross-view), ESO_NAME (gross-view-secrets),
+               SECRET_NAME (gross-view-secrets), DEPLOYMENT (opencode),
+               VAULT_TOKEN (read from /vault/data/init.json when unset),
+               VAULT_INIT_FILE (/vault/data/init.json).
+
+Requires a kubectl context pointing at the cluster. Bash only (the Windows
+deployment snippet in README is PowerShell, but this script is not).
+EOF
 }
 
 provider_known() {
@@ -170,12 +201,13 @@ wait_for_secret() {
 }
 
 cmd_list() {
+  local check_mode="${1:-0}"
   require_tools
   if ! secret_exists; then
     echo "Secret ${SECRET_NAME} not found in ${NAMESPACE} — is the cluster bootstrapped?" >&2
-    exit 1
+    return 1
   fi
-  local pod p vk ev sv ev_actual secret_col env_col state
+  local pod p vk ev sv ev_actual secret_col env_col state bad=0
   pod="$(opencode_pod)"
 
   printf '%-11s %-28s %-28s %s\n' "PROVIDER" "SECRET ${SECRET_NAME}" "ENV IN POD (${DEPLOYMENT})" "STATE"
@@ -214,11 +246,26 @@ cmd_list() {
       env_col="$(mask "$ev_actual")"
     fi
 
+    if [[ "$state" == "ok" ]]; then
+      :
+    else
+      bad=1
+    fi
+
     printf '%-11s %-28s %-28s %s\n' "$p" "$secret_col" "$env_col" "$state"
   done
   echo
   echo "STALE env is the classic 'key is in Vault but models still return 401' case:"
   echo "  ./scripts/rotate-llm-key.sh <provider> --from-env   # rewrites + restarts opencode"
+  if [[ "$check_mode" -eq 1 ]]; then
+    echo
+    if [[ "$bad" -ne 0 ]]; then
+      echo "ERROR: one or more provider keys are not ok (see STATE column)." >&2
+      return 1
+    fi
+    echo "All provider keys are ok."
+  fi
+  return 0
 }
 
 cmd_rotate() {
@@ -299,7 +346,8 @@ cmd_rotate() {
 
 case "$1" in
   -h|--help|help) usage; exit 0 ;;
-  --list|list) cmd_list; exit 0 ;;
+  --list|list) cmd_list 0 || exit 1; exit 0 ;;
+  --check|check) cmd_list 1 || exit 1; exit 0 ;;
 esac
 
 provider=""

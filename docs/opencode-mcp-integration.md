@@ -308,13 +308,23 @@ docker compose exec opencode printenv DEEPSEEK_API_KEY   # контроль (и 
 
 **В K8s путь длиннее** (диагноз 2026-10-27): ключ живёт в Vault (`secret/gross-view`,
 `<provider>_api_key`), ESO переносит его в Secret `gross-view-secrets`, а env пода
-фиксируется при **создании** контейнера. Ротация одной командой —
+фиксируется при **создании** контейнера. `k8s/base/eso-externalsecret.yaml`
+синхронизирует все 8 ключей провайдеров; свежий `vault/entrypoint.sh` засеивает их
+пустыми строками — это штатный onboarding: `opencode/entrypoint.sh` пишет
+`WARN: <VAR> is empty …` и продолжает работать без провайдеров (не падает), а
+непустой placeholder truthy и приводит к 401. ESO падает всем синком, если хотя бы
+одного ключа нет в Vault, поэтому на существующем кластере недостающие ключи нужно
+добавить до применения обновлённого ExternalSecret. Ротация одной командой —
 `./scripts/rotate-llm-key.sh <provider> --from-env` (patch Vault → `force-sync` ESO →
 ожидание нового значения в Secret → `rollout restart deployment/opencode` → проверка
-env в поде); `--list` показывает дрейф env относительно Secret. Пропуск любого шага
+env в поде); `--list` показывает дрейф env относительно Secret (информационно, exit 0),
+`--check` делает те же проверки и возвращает ненулевой код при любом провайдере не в
+состоянии `ok`. Пропуск любого шага
 даёт «ключ в Vault есть, а модель отвечает `401 Authentication Fails, Your api key:
 ****_KEY is invalid`» — разбор в AGENTS.md, note «LLM-ключи: от Vault до пода три
-pull-стадии».
+pull-стадии». Офлайн-проверка репозитория — `./scripts/validate-infra.sh` (он же в
+CI `.github/workflows/validate.yml`): kustomize build, `bash -n`, byte-identity
+ConfigMap-ов и согласованность наборов ключей Vault/ESO/Deployment.
 
 Handler дополнительно предоставляет REST-эндпоинты для подключения провайдеров
 моделей **в рантайме** (UI/API) — используются как альтернатива env, когда ключ

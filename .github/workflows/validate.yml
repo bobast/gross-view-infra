@@ -1,0 +1,24 @@
+name: Validate infrastructure
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Offline infrastructure validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install kubectl (provides kubectl kustomize)
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.31.0
+
+      - name: Run offline validation
+        run: ./scripts/validate-infra.sh
